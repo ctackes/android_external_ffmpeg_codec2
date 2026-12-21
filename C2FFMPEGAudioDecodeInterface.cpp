@@ -61,7 +61,14 @@ C2FFMPEGAudioDecodeInterface::C2FFMPEGAudioDecodeInterface(
             .build());
 
 #ifdef FFMPEG_C2_AUDIO_HIDL
-    const uint32_t maxBitrate = componentInfo->codecID == AV_CODEC_ID_AC3 ? 640000u : 6144000u;
+    const uint32_t maxBitrate = componentInfo->codecID == AV_CODEC_ID_TRUEHD ? 18000000u :
+            (componentInfo->codecID == AV_CODEC_ID_AC3 ? 640000u : 6144000u);
+    if (componentInfo->codecID == AV_CODEC_ID_TRUEHD) {
+        addParameter(
+                DefineParam(mInputMaxBufSize, C2_PARAMKEY_INPUT_MAX_BUFFER_SIZE)
+                .withConstValue(new C2StreamMaxBufferSizeInfo::input(0u, 131072))
+                .build());
+    }
 #else
     constexpr uint32_t maxBitrate = 320000u;
 #endif

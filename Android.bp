@@ -82,3 +82,54 @@ apex {
         "android.hardware.media.c2-service-ffmpeg.xml",
     ],
 }
+
+// Optional secondary store for 64-bit HIDL products. The AIDL APEX above
+// stays independent. Only the device product selects this executable.
+cc_binary {
+    name: "vendor.ffmpeg.audio-c2-service",
+    relative_install_path: "hw",
+    vendor: true,
+    compile_multilib: "64",
+    init_rc: ["audio-hidl.rc"],
+    vintf_fragments: ["audio-hidl.xml"],
+    cflags: ["-DFFMPEG_C2_AUDIO_HIDL"],
+    srcs: [
+        "C2FFMPEGAudioDecodeComponent.cpp",
+        "C2FFMPEGAudioDecodeInterface.cpp",
+        "C2FFMPEGComponentInterface.cpp",
+        "C2FFMPEGComponentStore.cpp",
+        "audio-hidl.cpp",
+    ],
+    required: [
+        "android.hardware.media.c2-default-seccomp_policy",
+        "ffmpeg-audio-hidl.policy",
+    ],
+    shared_libs: [
+        "android.hardware.graphics.common@1.0",
+        "android.hardware.media.bufferpool@2.0",
+        "android.hardware.media.c2@1.0",
+        "libavcodec",
+        "libavservices_minijail",
+        "libavutil",
+        "libbase",
+        "libbinder",
+        "libcodec2",
+        "libcodec2_hal_common",
+        "libcodec2_hidl@1.0",
+        "libcodec2_soft_common",
+        "libcodec2_vndk",
+        "libffmpeg_utils",
+        "libhidlbase",
+        "liblog",
+        "libstagefright_foundation",
+        "libswresample",
+        "libutils",
+    ],
+}
+
+prebuilt_etc {
+    name: "ffmpeg-audio-hidl.policy",
+    vendor: true,
+    src: "android.hardware.media.c2-ffmpeg-extended-seccomp_policy",
+    sub_dir: "seccomp_policy",
+}

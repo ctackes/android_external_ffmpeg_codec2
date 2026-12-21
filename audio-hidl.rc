@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+service vendor.ffmpeg-audio /vendor/bin/hw/vendor.ffmpeg.audio-c2-service
+    class hal
+    user mediacodec
+    interface android.hardware.media.c2@1.0::IComponentStore default1

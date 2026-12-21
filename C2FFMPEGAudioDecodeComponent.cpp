@@ -186,7 +186,12 @@ CodecHelper* createCodecHelper(enum AVCodecID codec_id) {
     switch (codec_id) {
         case AV_CODEC_ID_AC3:
         case AV_CODEC_ID_EAC3:
+#ifdef FFMPEG_C2_AUDIO_HIDL
+            // Decode all channels before the stereo remix, including dependent substreams.
+            return new CodecHelper();
+#else
             return new Ac3CodecHelper();
+#endif
         case AV_CODEC_ID_VORBIS:
             return new VorbisCodecHelper();
         default:
@@ -210,7 +215,8 @@ C2FFMPEGAudioDecodeComponent::C2FFMPEGAudioDecodeComponent(
       mSwrCtx(NULL),
       mTargetSampleFormat(AV_SAMPLE_FMT_NONE),
       mTargetSampleRate(44100),
-      mTargetChannels(1) {
+      mTargetChannels(1),
+      mCodecHelper(nullptr) {
     ALOGD("C2FFMPEGAudioDecodeComponent: mediaType = %s", componentInfo->mediaType);
 }
 
@@ -432,6 +438,9 @@ c2_status_t C2FFMPEGAudioDecodeComponent::getOutputBuffer(C2WriteView* outBuffer
         return C2_CORRUPTED;
     } else if (ret != mFrame->nb_samples) {
         ALOGW("getOutputBuffer: audio conversion truncated!");
+#ifdef FFMPEG_C2_AUDIO_HIDL
+        return C2_CORRUPTED;
+#endif
     }
 
 #if DEBUG_FRAMES
@@ -576,9 +585,16 @@ void C2FFMPEGAudioDecodeComponent::process(
             // planer->packed, but that means Android would also do its own conversion to the wanted
             // format on output port. To avoid double conversion, target directly the wanted format.
 
+#ifdef FFMPEG_C2_AUDIO_HIDL
+            // Encoded channel count and PCM output channel count are independent.
+            constexpr int outputChannels = 2;
+#else
+            const int outputChannels = mFrame->ch_layout.nb_channels;
+#endif
             bool needConfigUpdate = (mFrame->sample_rate != mTargetSampleRate ||
-                                     mFrame->ch_layout.nb_channels != mTargetChannels);
+                                     outputChannels != mTargetChannels);
             bool needResampling = (needConfigUpdate ||
+                                   mFrame->ch_layout.nb_channels != outputChannels ||
                                    mFrame->format != mTargetSampleFormat ||
                                    // We only support sending audio data to Android in native order.
                                    mFrame->ch_layout.order != AV_CHANNEL_ORDER_NATIVE);
@@ -586,7 +602,7 @@ void C2FFMPEGAudioDecodeComponent::process(
             if (needConfigUpdate) {
                 ALOGD("process: audio params changed - sr=%d, ch=%d, fmt=%s => sr=%d, ch=%d, fmt=%s",
                       mTargetSampleRate, mTargetChannels, av_get_sample_fmt_name(mTargetSampleFormat),
-                      mFrame->sample_rate, mFrame->ch_layout.nb_channels, av_get_sample_fmt_name(mTargetSampleFormat));
+                      mFrame->sample_rate, outputChannels, av_get_sample_fmt_name(mTargetSampleFormat));
 
                 if (work->worklets.front()->output.buffers.size() > 0) {
                     // Not sure if this would ever happen, nor how to handle it...
@@ -594,10 +610,16 @@ void C2FFMPEGAudioDecodeComponent::process(
                 }
 
                 C2StreamSampleRateInfo::output sampleRate(0u, mFrame->sample_rate);
-                C2StreamChannelCountInfo::output channelCount(0u, mFrame->ch_layout.nb_channels);
+                C2StreamChannelCountInfo::output channelCount(0u, outputChannels);
                 std::vector<std::unique_ptr<C2SettingResult>> failures;
 
                 err = mIntf->config({ &sampleRate, &channelCount }, C2_MAY_BLOCK, &failures);
+#ifdef FFMPEG_C2_AUDIO_HIDL
+                if (!failures.empty() || mIntf->getChannelCount() != static_cast<uint32_t>(outputChannels)) {
+                    work->result = C2_CORRUPTED;
+                    return;
+                }
+#endif
                 if (err == C2_OK) {
                     work->worklets.front()->output.configUpdate.push_back(C2Param::Copy(sampleRate));
                     work->worklets.front()->output.configUpdate.push_back(C2Param::Copy(channelCount));

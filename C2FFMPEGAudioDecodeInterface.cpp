@@ -60,10 +60,15 @@ C2FFMPEGAudioDecodeInterface::C2FFMPEGAudioDecodeInterface(
             .withSetter(Setter<decltype(*mSampleRate)>::NonStrictValueWithNoDeps)
             .build());
 
+#ifdef FFMPEG_C2_AUDIO_HIDL
+    const uint32_t maxBitrate = componentInfo->codecID == AV_CODEC_ID_AC3 ? 640000u : 6144000u;
+#else
+    constexpr uint32_t maxBitrate = 320000u;
+#endif
     addParameter(
             DefineParam(mBitrate, C2_PARAMKEY_BITRATE)
             .withDefault(new C2StreamBitrateInfo::input(0u, 64000))
-            .withFields({C2F(mBitrate, value).inRange(8000, 320000)})
+            .withFields({C2F(mBitrate, value).inRange(8000, maxBitrate)})
             .withSetter(Setter<decltype(*mBitrate)>::NonStrictValueWithNoDeps)
             .build());
 

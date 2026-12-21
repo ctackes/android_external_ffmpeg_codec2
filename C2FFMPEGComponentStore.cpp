@@ -56,6 +56,9 @@ static const C2FFMPEGComponentInfo kFFMPEGAudioComponents[] = {
     // The Android framework and Media3 use different exact MIME strings.
     { "c2.ffmpeg.truehd.decoder", "audio/vnd.dolby.mlp", AV_CODEC_ID_TRUEHD },
     { "c2.ffmpeg.truehd.media3.decoder", "audio/true-hd", AV_CODEC_ID_TRUEHD },
+    // Both accept a complete demuxed DTS packet, including any HD extension.
+    { "c2.ffmpeg.dts.decoder", "audio/vnd.dts", AV_CODEC_ID_DTS },
+    { "c2.ffmpeg.dts.hd.decoder", "audio/vnd.dts.hd", AV_CODEC_ID_DTS },
 #else
     { "c2.ffmpeg.aac.decoder"   , MEDIA_MIMETYPE_AUDIO_AAC          , AV_CODEC_ID_AAC    },
     { "c2.ffmpeg.ac3.decoder"   , MEDIA_MIMETYPE_AUDIO_AC3          , AV_CODEC_ID_AC3    },

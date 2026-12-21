@@ -61,9 +61,11 @@ C2FFMPEGAudioDecodeInterface::C2FFMPEGAudioDecodeInterface(
             .build());
 
 #ifdef FFMPEG_C2_AUDIO_HIDL
-    const uint32_t maxBitrate = componentInfo->codecID == AV_CODEC_ID_TRUEHD ? 18000000u :
+    const bool isDts = componentInfo->codecID == AV_CODEC_ID_DTS;
+    const uint32_t maxBitrate = isDts ? 24500000u :
+            componentInfo->codecID == AV_CODEC_ID_TRUEHD ? 18000000u :
             (componentInfo->codecID == AV_CODEC_ID_AC3 ? 640000u : 6144000u);
-    if (componentInfo->codecID == AV_CODEC_ID_TRUEHD) {
+    if (isDts || componentInfo->codecID == AV_CODEC_ID_TRUEHD) {
         addParameter(
                 DefineParam(mInputMaxBufSize, C2_PARAMKEY_INPUT_MAX_BUFFER_SIZE)
                 .withConstValue(new C2StreamMaxBufferSizeInfo::input(0u, 131072))

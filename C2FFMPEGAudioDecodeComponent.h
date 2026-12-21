@@ -21,7 +21,7 @@
 #include "C2FFMPEGCommon.h"
 #include "C2FFMPEGAudioDecodeInterface.h"
 #ifdef FFMPEG_C2_AUDIO_HIDL
-#include "TrueHdPcm.h"
+#include "PacketAudioPcm.h"
 #endif
 
 namespace android {
@@ -76,8 +76,9 @@ private:
     // Misc
     CodecHelper* mCodecHelper;
 #ifdef FFMPEG_C2_AUDIO_HIDL
-    TrueHdPcm mTrueHd;
-    c2_status_t processTrueHd(const std::unique_ptr<C2Work>& work,
+    PacketAudioPcm mPacketAudio;
+    int mLastDtsProfile = -1;
+    c2_status_t processPacketAudio(const std::unique_ptr<C2Work>& work,
                               const std::shared_ptr<C2BlockPool>& pool,
                               const C2ReadView& view);
 #endif

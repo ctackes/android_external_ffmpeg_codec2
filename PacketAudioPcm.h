@@ -13,12 +13,12 @@ namespace android {
 
 // Handles complete access units from a demuxer, including Media3's 16-unit
 // groups. Keep FFmpeg's native channel presentation until the stereo mix.
-class TrueHdPcm {
+class PacketAudioPcm {
 public:
-    TrueHdPcm() = default;
-    TrueHdPcm(const TrueHdPcm&) = delete;
-    TrueHdPcm& operator=(const TrueHdPcm&) = delete;
-    ~TrueHdPcm() { reset(); }
+    PacketAudioPcm() = default;
+    PacketAudioPcm(const PacketAudioPcm&) = delete;
+    PacketAudioPcm& operator=(const PacketAudioPcm&) = delete;
+    ~PacketAudioPcm() { reset(); }
 
     void reset() {
         swr_free(&mMix);
@@ -38,12 +38,16 @@ public:
         if (!ctx || !frame || !data || !size || size > 131072 ||
             av_sample_fmt_is_planar(out) || av_get_bytes_per_sample(out) <= 0)
             return AVERROR(EINVAL);
+        const bool dts = ctx->codec_id == AV_CODEC_ID_DTS;
+        if (!dts && ctx->codec_id != AV_CODEC_ID_TRUEHD) return AVERROR(EINVAL);
+        if (dts && size < 16) return AVERROR_INVALIDDATA;
         if (!mPacket && !(mPacket = av_packet_alloc())) return AVERROR(ENOMEM);
         unsigned units = 0;
         while (size) {
             if (size < 4 || ++units > 64) return AVERROR_INVALIDDATA;
-            // TrueHD's 12-bit access-unit length is in 16-bit words.
-            const size_t bytes = 2u * (((data[0] & 15u) << 8) | data[1]);
+            // Never split DTS at the core boundary. The extension substream
+            // belongs to the same packet. TrueHD sizes are in 16-bit words.
+            const size_t bytes = dts ? size : 2u * (((data[0] & 15u) << 8) | data[1]);
             if (bytes < 4 || bytes > size) return AVERROR_INVALIDDATA;
             // av_new_packet also provides the required zero padding.
             int rc = av_new_packet(mPacket, static_cast<int>(bytes));
@@ -54,12 +58,13 @@ public:
             if (rc < 0) return rc;
             const size_t before = pcm.size();
             while ((rc = avcodec_receive_frame(ctx, frame)) == 0) {
-                const int status = append(frame, out, pcm, rate);
+                const int status = append(frame, out, pcm, rate, dts);
                 av_frame_unref(frame);
                 if (status < 0) return status;
             }
             if (rc != AVERROR(EAGAIN)) return rc;
             // After a seek FFmpeg can skip units until the next major sync.
+            if (dts && pcm.empty()) return AVERROR_INVALIDDATA;
             if (pcm.empty()) ++skipped;
             else if (before == pcm.size()) return AVERROR_INVALIDDATA;
             data += bytes;
@@ -69,13 +74,15 @@ public:
     }
 
 private:
-    int append(AVFrame* f, AVSampleFormat out, std::vector<uint8_t>& pcm, int& rate) {
+    int append(AVFrame* f, AVSampleFormat out, std::vector<uint8_t>& pcm, int& rate, bool dts) {
         const int hz = f->sample_rate;
         const int channels = f->ch_layout.nb_channels;
         const auto format = static_cast<AVSampleFormat>(f->format);
-        if ((hz != 48000 && hz != 96000 && hz != 192000) ||
+        const bool rateOk = hz == 48000 || hz == 96000 || hz == 192000 ||
+                (dts && (hz == 32000 || hz == 44100 || hz == 88200));
+        if (!rateOk ||
             (rate && rate != hz) || channels < 1 || channels > 8 ||
-            f->nb_samples <= 0 || f->nb_samples > 256 || !av_channel_layout_check(&f->ch_layout))
+            f->nb_samples <= 0 || f->nb_samples > (dts ? 16384 : 256) || !av_channel_layout_check(&f->ch_layout))
             return AVERROR_INVALIDDATA;
         rate = hz;
         if (!mMix || mRate != hz || mFormat != format || mOut != out ||

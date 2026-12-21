@@ -316,7 +316,8 @@ c2_status_t C2FFMPEGAudioDecodeComponent::openDecoder() {
 
 void C2FFMPEGAudioDecodeComponent::deInitDecoder() {
 #ifdef FFMPEG_C2_AUDIO_HIDL
-    mTrueHd.reset();
+    mPacketAudio.reset();
+    mLastDtsProfile = -1;
 #endif
     ALOGD("deInitDecoder: %p", mCtx);
     if (mCtx) {
@@ -469,7 +470,7 @@ c2_status_t C2FFMPEGAudioDecodeComponent::onInit() {
 c2_status_t C2FFMPEGAudioDecodeComponent::onStop() {
     ALOGD("onStop");
 #ifdef FFMPEG_C2_AUDIO_HIDL
-    if (mCodecID == AV_CODEC_ID_TRUEHD) return onFlush_sm();
+    if (mCodecID == AV_CODEC_ID_TRUEHD || mCodecID == AV_CODEC_ID_DTS) return onFlush_sm();
 #endif
     return C2_OK;
 }
@@ -492,7 +493,7 @@ void C2FFMPEGAudioDecodeComponent::onRelease() {
 c2_status_t C2FFMPEGAudioDecodeComponent::onFlush_sm() {
     ALOGD("onFlush_sm");
 #ifdef FFMPEG_C2_AUDIO_HIDL
-    if (mCodecID == AV_CODEC_ID_TRUEHD) {
+    if (mCodecID == AV_CODEC_ID_TRUEHD || mCodecID == AV_CODEC_ID_DTS) {
         // Seeking must discard the previous stream's sync and channel layout.
         deInitDecoder();
         return initDecoder();
@@ -508,19 +509,24 @@ c2_status_t C2FFMPEGAudioDecodeComponent::onFlush_sm() {
 }
 
 #ifdef FFMPEG_C2_AUDIO_HIDL
-c2_status_t C2FFMPEGAudioDecodeComponent::processTrueHd(
+c2_status_t C2FFMPEGAudioDecodeComponent::processPacketAudio(
         const std::unique_ptr<C2Work>& work,
         const std::shared_ptr<C2BlockPool>& pool, const C2ReadView& view) {
     std::vector<uint8_t> pcm;
     int rate = 0;
     int skipped = 0;
-    const int rc = mTrueHd.decode(mCtx, mFrame, view.data(), view.capacity(),
+    const int rc = mPacketAudio.decode(mCtx, mFrame, view.data(), view.capacity(),
                                   mTargetSampleFormat, pcm, rate, skipped);
     if (rc < 0) {
-        ALOGE("TrueHD group decode failed: %d", rc);
+        ALOGE("%s packet decode failed: %d", mInfo->name, rc);
         return rc == AVERROR(ENOMEM) ? C2_NO_MEMORY : C2_CORRUPTED;
     }
     if (pcm.empty()) return C2_OK;
+    if (mCodecID == AV_CODEC_ID_DTS && mLastDtsProfile != mCtx->profile) {
+        mLastDtsProfile = mCtx->profile;
+        ALOGI("%s FFmpeg DTS profile=%d decoded channels=%d rate=%d",
+              mInfo->name, mLastDtsProfile, mCtx->ch_layout.nb_channels, rate);
+    }
     auto& output = work->worklets.front()->output;
     if (rate != mTargetSampleRate || mTargetChannels != 2) {
         C2StreamSampleRateInfo::output sampleRate(0u, rate);
@@ -546,7 +552,7 @@ c2_status_t C2FFMPEGAudioDecodeComponent::processTrueHd(
     // For all advertised rates each TrueHD unit spans 1/1200 second.
     const int64_t pts = work->input.ordinal.timestamp.peekll();
     const int64_t delta = skipped * 1000000LL / 1200;
-    if (skipped && pts >= 0 && pts <= INT64_MAX - delta)
+    if (mCodecID == AV_CODEC_ID_TRUEHD && skipped && pts >= 0 && pts <= INT64_MAX - delta)
         output.ordinal.timestamp = pts + delta;
     return C2_OK;
 }
@@ -598,12 +604,12 @@ void C2FFMPEGAudioDecodeComponent::process(
     work->workletsProcessed = 1u;
 
 #ifdef FFMPEG_C2_AUDIO_HIDL
-    if (mCodecID == AV_CODEC_ID_TRUEHD) {
-        // FFmpeg's TrueHD decoder has no delayed frames. Every packet is fully
+    if (mCodecID == AV_CODEC_ID_TRUEHD || mCodecID == AV_CODEC_ID_DTS) {
+        // TrueHD and DTS use non-delayed decoders. Every packet is fully
         // drained here, including when EOS is attached to the last input.
         if (inSize && !(work->input.flags & C2FrameData::FLAG_CODEC_CONFIG)) {
             work->result = openDecoder();
-            if (work->result == C2_OK) work->result = processTrueHd(work, pool, rView);
+            if (work->result == C2_OK) work->result = processPacketAudio(work, pool, rView);
         }
         if (eos) {
             mEOSSignalled = true;

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for codec in ac3 eac3; do
+    bitrate=640k
+    if [[ $codec == eac3 ]]; then bitrate=768k; fi
+    ffmpeg -loglevel error -f lavfi -i 'sine=frequency=997:sample_rate=48000' \
+        -ac 6 -c:a "$codec" -b:a "$bitrate" -frames:a 4 "$tmp/surround.$codec"
+    ffmpeg -loglevel error -f lavfi -i 'sine=frequency=440:sample_rate=48000' \
+        -ac 2 -c:a "$codec" -b:a 192k -frames:a 1 "$tmp/stereo.$codec"
+done
+# FFMPEG_PREFIX can select a local FFmpeg installation for the decoder under test.
+if [[ -n ${FFMPEG_PREFIX:-} ]]; then
+    export PKG_CONFIG_PATH="$FFMPEG_PREFIX/lib/pkgconfig"
+    export LD_LIBRARY_PATH="$FFMPEG_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+"${CXX:-c++}" -std=c++17 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -fno-omit-frame-pointer -I. Ac3Decoder.cpp tests/Ac3DecoderTest.cpp \
+    $(pkg-config --cflags --libs libavcodec libavutil libswresample) -o "$tmp/check"
+"$tmp/check" "$tmp/surround.ac3" "$tmp/stereo.ac3" "$tmp/surround.eac3" "$tmp/stereo.eac3"

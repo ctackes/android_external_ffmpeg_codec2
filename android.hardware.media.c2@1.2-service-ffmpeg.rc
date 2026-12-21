@@ -1,0 +1,5 @@
+service vendor.media.c2-ffmpeg /vendor/bin/hw/android.hardware.media.c2@1.2-service-ffmpeg
+    class hal
+    user mediacodec
+    group mediacodec
+    interface android.hardware.media.c2@1.2::IComponentStore default1

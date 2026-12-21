@@ -57,17 +57,6 @@ static const C2FFMPEGComponentInfo kFFMPEGAudioComponents[] = {
 static const size_t kNumAudioComponents =
     (sizeof(kFFMPEGAudioComponents) / sizeof(kFFMPEGAudioComponents[0]));
 
-C2FFMPEGComponentStore::C2FFMPEGComponentStore()
-    : mReflectorHelper(std::make_shared<C2ReflectorHelper>()),
-      mInterface(mReflectorHelper) {
-}
-
-C2FFMPEGComponentStore::~C2FFMPEGComponentStore() = default;
-
-C2String C2FFMPEGComponentStore::getName() const {
-    return "ffmpeg";
-}
-
 c2_status_t C2FFMPEGComponentStore::createComponent(
         C2String name,
         std::shared_ptr<C2Component>* const component) {
@@ -157,39 +146,6 @@ std::vector<std::shared_ptr<const C2Component::Traits>>
         }
     }
     return ret;
-}
-
-c2_status_t C2FFMPEGComponentStore::copyBuffer(
-        std::shared_ptr<C2GraphicBuffer> /* src */,
-        std::shared_ptr<C2GraphicBuffer> /* dst */) {
-    return C2_OMITTED;
-}
-
-c2_status_t C2FFMPEGComponentStore::query_sm(
-        const std::vector<C2Param*>& stackParams,
-        const std::vector<C2Param::Index>& heapParamIndices,
-        std::vector<std::unique_ptr<C2Param>>* const heapParams) const {
-    return mInterface.query(stackParams, heapParamIndices, C2_MAY_BLOCK, heapParams);
-}
-
-c2_status_t C2FFMPEGComponentStore::config_sm(
-        const std::vector<C2Param*>& params,
-        std::vector<std::unique_ptr<C2SettingResult>>* const failures) {
-    return mInterface.config(params, C2_MAY_BLOCK, failures);
-}
-
-std::shared_ptr<C2ParamReflector> C2FFMPEGComponentStore::getParamReflector() const {
-    return mReflectorHelper;
-}
-
-c2_status_t C2FFMPEGComponentStore::querySupportedParams_nb(
-        std::vector<std::shared_ptr<C2ParamDescriptor>>* const params) const {
-    return mInterface.querySupportedParams(params);
-}
-
-c2_status_t C2FFMPEGComponentStore::querySupportedValues_sm(
-        std::vector<C2FieldSupportedValuesQuery>& fields) const {
-    return mInterface.querySupportedValues(fields, C2_MAY_BLOCK);
 }
 
 } // namespace android

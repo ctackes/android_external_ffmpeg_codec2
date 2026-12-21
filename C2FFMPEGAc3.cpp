@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#include "Ac3Decoder.h"
+#include "C2FFMPEGComponentStore.h"
+
+#include <cstring>
+#include <SimpleC2Component.h>
+#include <SimpleC2Interface.h>
+#include <media/stagefright/foundation/MediaDefs.h>
+
+namespace android {
+namespace {
+
+struct Codec {
+    const char* name;
+    const char* mime;
+    AVCodecID id;
+    uint32_t maxBitrate;
+    uint32_t maxChannels;
+};
+
+const Codec kCodecs[] = {
+    {"c2.ffmpeg.ac3.decoder", MEDIA_MIMETYPE_AUDIO_AC3, AV_CODEC_ID_AC3, 640000, 6},
+    {"c2.ffmpeg.eac3.decoder", MEDIA_MIMETYPE_AUDIO_EAC3, AV_CODEC_ID_EAC3, 6144000, 8},
+};
+
+class Ac3Interface final : public SimpleInterface<void>::BaseParams {
+public:
+    Ac3Interface(const Codec& codec, const std::shared_ptr<C2ReflectorHelper>& helper)
+        : BaseParams(helper, codec.name, C2Component::KIND_DECODER,
+                     C2Component::DOMAIN_AUDIO, codec.mime) {
+        noPrivateBuffers();
+        noInputReferences();
+        noOutputReferences();
+        noInputLatency();
+        noOutputLatency();
+        noPipelineLatency();
+        noTimeStretch();
+        setDerivedInstance(this);
+
+        addParameter(DefineParam(mAttrib, C2_PARAMKEY_COMPONENT_ATTRIBUTES)
+                .withConstValue(new C2ComponentAttributesSetting(C2Component::ATTRIB_IS_TEMPORAL))
+                .build());
+        addParameter(DefineParam(mInputSize, C2_PARAMKEY_INPUT_MAX_BUFFER_SIZE)
+                .withConstValue(new C2StreamMaxBufferSizeInfo::input(0u, Ac3Decoder::kMaxInputBytes))
+                .build());
+        addParameter(DefineParam(mBitrate, C2_PARAMKEY_BITRATE)
+                .withDefault(new C2StreamBitrateInfo::input(0u, 192000))
+                .withFields({C2F(mBitrate, value).inRange(32000, codec.maxBitrate)})
+                .withSetter(Setter<decltype(*mBitrate)>::NonStrictValueWithNoDeps)
+                .build());
+        addParameter(DefineParam(mRate, C2_PARAMKEY_SAMPLE_RATE)
+                .withDefault(new C2StreamSampleRateInfo::output(0u, 48000))
+                .withFields({C2F(mRate, value).oneOf({16000, 22050, 24000, 32000, 44100, 48000})})
+                .withSetter(Setter<decltype(*mRate)>::StrictValueWithNoDeps)
+                .build());
+        addParameter(DefineParam(mChannels, C2_PARAMKEY_CHANNEL_COUNT)
+                .withDefault(new C2StreamChannelCountInfo::output(0u, 2))
+                .withFields({C2F(mChannels, value).inRange(1, codec.maxChannels)})
+                .withSetter(Setter<decltype(*mChannels)>::StrictValueWithNoDeps)
+                .build());
+        addParameter(DefineParam(mEncoding, C2_PARAMKEY_PCM_ENCODING)
+                .withConstValue(new C2StreamPcmEncodingInfo::output(0u, C2Config::PCM_16))
+                .build());
+    }
+
+    // Clients configure the source channel count. Report our stereo downmix
+    // before handing off the first PCM, including after a format change.
+    c2_status_t updateOutput(uint32_t rate, C2FrameData& out) {
+        {
+            auto guard = lock();
+            if (mRate->value == rate && mChannels->value == 2) return C2_OK;
+        }
+        C2StreamSampleRateInfo::output sampleRate(0u, rate);
+        C2StreamChannelCountInfo::output channels(0u, 2);
+        std::vector<std::unique_ptr<C2SettingResult>> failures;
+        c2_status_t result = config({&sampleRate, &channels}, C2_MAY_BLOCK, &failures);
+        if (result != C2_OK) return result;
+        out.configUpdate.push_back(C2Param::Copy(sampleRate));
+        out.configUpdate.push_back(C2Param::Copy(channels));
+        return C2_OK;
+    }
+
+private:
+    std::shared_ptr<C2StreamMaxBufferSizeInfo::input> mInputSize;
+    std::shared_ptr<C2StreamBitrateInfo::input> mBitrate;
+    std::shared_ptr<C2StreamSampleRateInfo::output> mRate;
+    std::shared_ptr<C2StreamChannelCountInfo::output> mChannels;
+    std::shared_ptr<C2StreamPcmEncodingInfo::output> mEncoding;
+};
+
+class Ac3Component final : public SimpleC2Component {
+public:
+    Ac3Component(const Codec& codec, const std::shared_ptr<Ac3Interface>& intf)
+        : SimpleC2Component(std::make_shared<SimpleInterface<Ac3Interface>>(codec.name, 0, intf)),
+          mInterface(intf), mDecoder(codec.id) {}
+
+private:
+    c2_status_t onInit() override { return mDecoder.ready() ? C2_OK : C2_NO_INIT; }
+    c2_status_t onStop() override { return onFlush_sm(); }
+    void onReset() override { onFlush_sm(); }
+    void onRelease() override { onFlush_sm(); }
+    c2_status_t onFlush_sm() override {
+        mDecoder.flush();
+        mEos = false;
+        return C2_OK;
+    }
+    c2_status_t drain(uint32_t mode, const std::shared_ptr<C2BlockPool>&) override {
+        // All PCM was returned with its input work, including the final frame.
+        return mode == DRAIN_CHAIN ? C2_OMITTED : C2_OK;
+    }
+
+    void process(const std::unique_ptr<C2Work>& work,
+                 const std::shared_ptr<C2BlockPool>& pool) override {
+        auto& out = work->worklets.front()->output;
+        const auto& in = work->input;
+        out.ordinal = in.ordinal;
+        out.buffers.clear();
+        out.flags = static_cast<C2FrameData::flags_t>(in.flags & C2FrameData::FLAG_END_OF_STREAM);
+        work->workletsProcessed = 1u;
+        work->result = C2_OK;
+        if (mEos) {
+            work->result = C2_BAD_VALUE;
+            return;
+        }
+        mEos = out.flags != 0;
+        // AC-3 and E-AC-3 syncframes are self-describing.
+        if (in.buffers.empty() || (in.flags & C2FrameData::FLAG_CODEC_CONFIG)) return;
+        if (in.buffers.size() != 1 || !in.buffers.front() ||
+            in.buffers.front()->data().linearBlocks().size() != 1) {
+            work->result = C2_BAD_VALUE;
+            return;
+        }
+        C2ReadView input = in.buffers.front()->data().linearBlocks().front().map().get();
+        if (input.error() != C2_OK) {
+            work->result = input.error();
+            return;
+        }
+        if (!input.capacity()) return;
+        if (!mDecoder.decode(input.data(), input.capacity())) {
+            work->result = C2_CORRUPTED;
+            return;
+        }
+
+        work->result = mInterface->updateOutput(mDecoder.sampleRate(), out);
+        if (work->result != C2_OK) return;
+        const auto& pcm = mDecoder.pcm();
+        const size_t size = pcm.size() * sizeof(int16_t);
+        std::shared_ptr<C2LinearBlock> block;
+        work->result = pool->fetchLinearBlock(
+                size, {C2MemoryUsage::CPU_READ, C2MemoryUsage::CPU_WRITE}, &block);
+        if (work->result != C2_OK) return;
+        C2WriteView output = block->map().get();
+        if (output.error() != C2_OK || output.capacity() < size) {
+            work->result = C2_CORRUPTED;
+            return;
+        }
+        std::memcpy(output.data(), pcm.data(), size);
+        out.buffers.push_back(createLinearBuffer(block, 0, size));
+    }
+
+    std::shared_ptr<Ac3Interface> mInterface;
+    Ac3Decoder mDecoder;
+    bool mEos = false;
+};
+
+}  // namespace
+
+c2_status_t C2FFMPEGComponentStore::createComponent(
+        C2String name, std::shared_ptr<C2Component>* component) {
+    component->reset();
+    for (const auto& codec : kCodecs) {
+        if (name == codec.name) {
+            *component = std::make_shared<Ac3Component>(
+                    codec, std::make_shared<Ac3Interface>(codec, mReflectorHelper));
+            return C2_OK;
+        }
+    }
+    return C2_NOT_FOUND;
+}
+
+c2_status_t C2FFMPEGComponentStore::createInterface(
+        C2String name, std::shared_ptr<C2ComponentInterface>* interface) {
+    interface->reset();
+    for (const auto& codec : kCodecs) {
+        if (name == codec.name) {
+            *interface = std::make_shared<SimpleInterface<Ac3Interface>>(
+                    codec.name, 0, std::make_shared<Ac3Interface>(codec, mReflectorHelper));
+            return C2_OK;
+        }
+    }
+    return C2_NOT_FOUND;
+}
+
+std::vector<std::shared_ptr<const C2Component::Traits>> C2FFMPEGComponentStore::listComponents() {
+    std::vector<std::shared_ptr<const C2Component::Traits>> result;
+    for (const auto& codec : kCodecs) {
+        auto traits = std::make_shared<C2Component::Traits>();
+        traits->name = codec.name;
+        traits->domain = C2Component::DOMAIN_AUDIO;
+        traits->kind = C2Component::KIND_DECODER;
+        traits->mediaType = codec.mime;
+        traits->rank = 0x200;
+        result.push_back(traits);
+    }
+    return result;
+}
+
+}  // namespace android

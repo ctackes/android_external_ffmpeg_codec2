@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "SurroundDecoder.h"
+
+#include <algorithm>
+#include <cassert>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+
+extern "C" {
+#include <libavcodec/ac3_parser.h>
+}
+
+using android::SurroundDecoder;
+using Bytes = std::vector<uint8_t>;
+
+static Bytes readFile(const char* path) {
+    std::ifstream file(path, std::ios::binary);
+    assert(file);
+    return Bytes(std::istreambuf_iterator<char>(file), {});
+}
+
+static Bytes readClip(const char* path, unsigned frames) {
+    Bytes clip = readFile(path);
+    // Some encoders append a padding frame on flush.
+    size_t end = 0;
+    for (unsigned i = 0; i < frames; ++i) {
+        uint16_t length;
+        uint8_t bsid;
+        assert(end < clip.size());
+        assert(av_ac3_parse_header(clip.data() + end, clip.size() - end, &bsid, &length) == 0);
+        assert(length && length <= clip.size() - end);
+        end += length;
+    }
+    clip.resize(end);
+    return clip;
+}
+
+static void check(AVCodecID id, const Bytes& surround, const Bytes& stereo) {
+    SurroundDecoder single(id), grouped(id);
+    assert(single.ready() && grouped.ready());
+    std::vector<int16_t> expected;
+    for (size_t offset = 0; offset < surround.size();) {
+        uint16_t length;
+        uint8_t bsid;
+        const auto* data = surround.data() + offset;
+        assert(av_ac3_parse_header(data, surround.size() - offset, &bsid, &length) == 0);
+        assert(length && length <= surround.size() - offset);
+        assert(single.decode(data, length));
+        assert(single.sampleRate() == 48000);
+        expected.insert(expected.end(), single.pcm().begin(), single.pcm().end());
+        offset += length;
+    }
+    assert(expected.size() == 4 * 1536 * 2);
+    assert(std::any_of(expected.begin(), expected.end(), [](int16_t x) { return x > 100; }));
+    assert(grouped.decode(surround.data(), surround.size()));
+    assert(grouped.pcm() == expected);
+
+    // A layout change at the same sample rate needs a fresh mixing matrix.
+    assert(grouped.decode(stereo.data(), stereo.size()));
+    assert(grouped.pcm().size() == 1536 * 2);
+    grouped.flush();
+    assert(grouped.pcm().empty());
+    assert(!grouped.decode(nullptr, 0));
+    assert(!grouped.decode(surround.data(), surround.size() - 1));
+    Bytes oversized(SurroundDecoder::kMaxInputBytes + 1);
+    assert(!grouped.decode(oversized.data(), oversized.size()));
+    assert(!grouped.decode(oversized.data(), 128));
+    assert(grouped.decode(surround.data(), surround.size()));
+    assert(grouped.pcm().size() == expected.size());
+    std::cout << avcodec_get_name(id) << " passed, " << expected.size() / 2
+              << " stereo sample frames per grouped input\n";
+}
+
+static Bytes pack14(const Bytes& frame) {
+    Bytes result;
+    unsigned bits = 0, count = 0;
+    for (uint8_t byte : frame) {
+        bits = (bits << 8) | byte;
+        count += 8;
+        if (count >= 14) {
+            count -= 14;
+            unsigned word = (bits >> count) & 0x3fff;
+            if (word & 0x2000) word |= 0xc000;
+            result.push_back(word >> 8);
+            result.push_back(word);
+        }
+    }
+    if (count) {
+        unsigned word = (bits << (14 - count)) & 0x3fff;
+        result.push_back(word >> 8);
+        result.push_back(word);
+    }
+    return result;
+}
+
+static void checkDts(const Bytes& surround, const Bytes& stereo) {
+    SurroundDecoder single(AV_CODEC_ID_DTS), grouped(AV_CODEC_ID_DTS);
+    assert(single.ready() && grouped.ready());
+    const size_t bytes = surround.size() / 4;
+    assert(bytes == 2012);
+    const Bytes first(surround.begin(), surround.begin() + bytes);
+    std::vector<int16_t> expected;
+    for (size_t i = 0; i < 4; ++i) {
+        assert(single.decode(surround.data() + i * bytes, bytes));
+        assert(single.sampleRate() == 48000 && single.pcm().size() == 512 * 2);
+        expected.insert(expected.end(), single.pcm().begin(), single.pcm().end());
+    }
+    assert(std::any_of(expected.begin(), expected.end(), [](int16_t x) { return x > 100; }));
+    assert(grouped.decode(surround.data(), surround.size()));
+    assert(grouped.pcm() == expected);
+    assert(grouped.decode(stereo.data(), stereo.size()));
+    assert(grouped.sampleRate() == 44100 && grouped.pcm().size() == 2 * 512 * 2);
+    for (auto frame : {first, pack14(first)}) {
+        for (int endian = 0; endian < 2; ++endian) {
+            SurroundDecoder decoder(AV_CODEC_ID_DTS);
+            assert(decoder.decode(frame.data(), frame.size()));
+            assert(decoder.pcm().size() == 512 * 2);
+            assert(std::equal(decoder.pcm().begin(), decoder.pcm().end(), expected.begin()));
+            for (size_t i = 0; i < frame.size(); i += 2) std::swap(frame[i], frame[i+1]);
+        }
+    }
+    // Short and long EXSS size fields, both declaring 16 bytes to skip.
+    for (bool wide : {false, true}) {
+        Bytes ext(16);
+        ext[0] = 0x64; ext[1] = 0x58; ext[2] = 0x20; ext[3] = 0x25;
+        if (wide) ext[5] = 0x20;
+        ext[wide ? 8 : 7] = 1;
+        ext[wide ? 9 : 8] = 0xe0;
+        assert(!grouped.decode(ext.data(), ext.size()));
+        Bytes clip(first);
+        clip.insert(clip.end(), ext.begin(), ext.end());
+        assert(!grouped.decode(clip.data(), clip.size() - 1));
+        assert(grouped.pcm().empty());
+        clip.insert(clip.end(), first.begin(), first.end());
+        assert(grouped.decode(clip.data(), clip.size()));
+        assert(grouped.pcm().size() == 2 * 512 * 2);
+    }
+    for (size_t n = 0; n < bytes; ++n) assert(!grouped.decode(first.data(), n));
+    assert(!grouped.decode(surround.data(), surround.size() - 1));
+    assert(grouped.pcm().empty());
+    assert(grouped.decode(surround.data(), surround.size()));
+    assert(grouped.pcm().size() == expected.size());
+    std::cout << "dts passed, 2048 stereo sample frames per grouped input\n";
+}
+
+int main(int argc, char** argv) {
+    assert(argc == 7);
+    assert(!SurroundDecoder(AV_CODEC_ID_AAC).ready());
+    checkDts(readFile(argv[5]), readFile(argv[6]));
+    check(AV_CODEC_ID_AC3, readClip(argv[1], 4), readClip(argv[2], 1));
+    check(AV_CODEC_ID_EAC3, readClip(argv[3], 4), readClip(argv[4], 1));
+}

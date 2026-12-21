@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "Ac3Decoder.h"
+#include "SurroundDecoder.h"
 #include "C2FFMPEGComponentStore.h"
 
 #include <cstring>
@@ -15,18 +15,24 @@ struct Codec {
     const char* name;
     const char* mime;
     AVCodecID id;
+    uint32_t minBitrate;
     uint32_t maxBitrate;
     uint32_t maxChannels;
+    std::vector<uint32_t> rates;
 };
 
 const Codec kCodecs[] = {
-    {"c2.ffmpeg.ac3.decoder", MEDIA_MIMETYPE_AUDIO_AC3, AV_CODEC_ID_AC3, 640000, 6},
-    {"c2.ffmpeg.eac3.decoder", MEDIA_MIMETYPE_AUDIO_EAC3, AV_CODEC_ID_EAC3, 6144000, 8},
+    {"c2.ffmpeg.ac3.decoder", MEDIA_MIMETYPE_AUDIO_AC3, AV_CODEC_ID_AC3,
+     32000, 640000, 6, {32000, 44100, 48000}},
+    {"c2.ffmpeg.eac3.decoder", MEDIA_MIMETYPE_AUDIO_EAC3, AV_CODEC_ID_EAC3,
+     32000, 6144000, 8, {16000, 22050, 24000, 32000, 44100, 48000}},
+    {"c2.ffmpeg.dts.decoder", MEDIA_MIMETYPE_AUDIO_DTS, AV_CODEC_ID_DTS,
+     96000, 1524000, 6, {44100, 48000}},
 };
 
-class Ac3Interface final : public SimpleInterface<void>::BaseParams {
+class SurroundInterface final : public SimpleInterface<void>::BaseParams {
 public:
-    Ac3Interface(const Codec& codec, const std::shared_ptr<C2ReflectorHelper>& helper)
+    SurroundInterface(const Codec& codec, const std::shared_ptr<C2ReflectorHelper>& helper)
         : BaseParams(helper, codec.name, C2Component::KIND_DECODER,
                      C2Component::DOMAIN_AUDIO, codec.mime) {
         noPrivateBuffers();
@@ -42,16 +48,16 @@ public:
                 .withConstValue(new C2ComponentAttributesSetting(C2Component::ATTRIB_IS_TEMPORAL))
                 .build());
         addParameter(DefineParam(mInputSize, C2_PARAMKEY_INPUT_MAX_BUFFER_SIZE)
-                .withConstValue(new C2StreamMaxBufferSizeInfo::input(0u, Ac3Decoder::kMaxInputBytes))
+                .withConstValue(new C2StreamMaxBufferSizeInfo::input(0u, SurroundDecoder::kMaxInputBytes))
                 .build());
         addParameter(DefineParam(mBitrate, C2_PARAMKEY_BITRATE)
                 .withDefault(new C2StreamBitrateInfo::input(0u, 192000))
-                .withFields({C2F(mBitrate, value).inRange(32000, codec.maxBitrate)})
+                .withFields({C2F(mBitrate, value).inRange(codec.minBitrate, codec.maxBitrate)})
                 .withSetter(Setter<decltype(*mBitrate)>::NonStrictValueWithNoDeps)
                 .build());
         addParameter(DefineParam(mRate, C2_PARAMKEY_SAMPLE_RATE)
                 .withDefault(new C2StreamSampleRateInfo::output(0u, 48000))
-                .withFields({C2F(mRate, value).oneOf({16000, 22050, 24000, 32000, 44100, 48000})})
+                .withFields({C2F(mRate, value).oneOf(codec.rates)})
                 .withSetter(Setter<decltype(*mRate)>::StrictValueWithNoDeps)
                 .build());
         addParameter(DefineParam(mChannels, C2_PARAMKEY_CHANNEL_COUNT)
@@ -89,10 +95,10 @@ private:
     std::shared_ptr<C2StreamPcmEncodingInfo::output> mEncoding;
 };
 
-class Ac3Component final : public SimpleC2Component {
+class SurroundComponent final : public SimpleC2Component {
 public:
-    Ac3Component(const Codec& codec, const std::shared_ptr<Ac3Interface>& intf)
-        : SimpleC2Component(std::make_shared<SimpleInterface<Ac3Interface>>(codec.name, 0, intf)),
+    SurroundComponent(const Codec& codec, const std::shared_ptr<SurroundInterface>& intf)
+        : SimpleC2Component(std::make_shared<SimpleInterface<SurroundInterface>>(codec.name, 0, intf)),
           mInterface(intf), mDecoder(codec.id) {}
 
 private:
@@ -124,7 +130,7 @@ private:
             return;
         }
         mEos = out.flags != 0;
-        // AC-3 and E-AC-3 syncframes are self-describing.
+        // These syncframes are self-describing.
         if (in.buffers.empty() || (in.flags & C2FrameData::FLAG_CODEC_CONFIG)) return;
         if (in.buffers.size() != 1 || !in.buffers.front() ||
             in.buffers.front()->data().linearBlocks().size() != 1) {
@@ -159,8 +165,8 @@ private:
         out.buffers.push_back(createLinearBuffer(block, 0, size));
     }
 
-    std::shared_ptr<Ac3Interface> mInterface;
-    Ac3Decoder mDecoder;
+    std::shared_ptr<SurroundInterface> mInterface;
+    SurroundDecoder mDecoder;
     bool mEos = false;
 };
 
@@ -171,8 +177,8 @@ c2_status_t C2FFMPEGComponentStore::createComponent(
     component->reset();
     for (const auto& codec : kCodecs) {
         if (name == codec.name) {
-            *component = std::make_shared<Ac3Component>(
-                    codec, std::make_shared<Ac3Interface>(codec, mReflectorHelper));
+            *component = std::make_shared<SurroundComponent>(
+                    codec, std::make_shared<SurroundInterface>(codec, mReflectorHelper));
             return C2_OK;
         }
     }
@@ -184,8 +190,8 @@ c2_status_t C2FFMPEGComponentStore::createInterface(
     interface->reset();
     for (const auto& codec : kCodecs) {
         if (name == codec.name) {
-            *interface = std::make_shared<SimpleInterface<Ac3Interface>>(
-                    codec.name, 0, std::make_shared<Ac3Interface>(codec, mReflectorHelper));
+            *interface = std::make_shared<SimpleInterface<SurroundInterface>>(
+                    codec.name, 0, std::make_shared<SurroundInterface>(codec, mReflectorHelper));
             return C2_OK;
         }
     }

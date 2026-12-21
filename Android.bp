@@ -94,8 +94,8 @@ cc_binary {
     init_rc: ["android.hardware.media.c2@1.2-service-ffmpeg.rc"],
     vintf_fragments: ["android.hardware.media.c2@1.2-service-ffmpeg.xml"],
     srcs: [
-        "Ac3Decoder.cpp",
-        "C2FFMPEGAc3.cpp",
+        "SurroundDecoder.cpp",
+        "C2FFMPEGSurround.cpp",
         "C2FFMPEGComponentInterface.cpp",
         "C2FFMPEGStoreCommon.cpp",
         "main-hidl.cpp",

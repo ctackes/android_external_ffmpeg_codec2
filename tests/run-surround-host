@@ -12,12 +12,17 @@ for codec in ac3 eac3; do
     ffmpeg -loglevel error -f lavfi -i 'sine=frequency=440:sample_rate=48000' \
         -ac 2 -c:a "$codec" -b:a 192k -frames:a 1 "$tmp/stereo.$codec"
 done
+ffmpeg -loglevel error -f lavfi -i 'sine=frequency=997:sample_rate=48000' \
+    -ac 6 -c:a dca -strict experimental -b:a 1509k -frames:a 4 -f dts "$tmp/surround.dts"
+ffmpeg -loglevel error -f lavfi -i 'sine=frequency=440:sample_rate=44100' \
+    -ac 2 -c:a dca -strict experimental -b:a 768k -frames:a 2 -f dts "$tmp/stereo.dts"
 # FFMPEG_PREFIX can select a local FFmpeg installation for the decoder under test.
 if [[ -n ${FFMPEG_PREFIX:-} ]]; then
     export PKG_CONFIG_PATH="$FFMPEG_PREFIX/lib/pkgconfig"
     export LD_LIBRARY_PATH="$FFMPEG_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 "${CXX:-c++}" -std=c++17 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -fno-omit-frame-pointer -I. Ac3Decoder.cpp tests/Ac3DecoderTest.cpp \
+    -fno-omit-frame-pointer -I. SurroundDecoder.cpp tests/SurroundDecoderTest.cpp \
     $(pkg-config --cflags --libs libavcodec libavutil libswresample) -o "$tmp/check"
-"$tmp/check" "$tmp/surround.ac3" "$tmp/stereo.ac3" "$tmp/surround.eac3" "$tmp/stereo.eac3"
+"$tmp/check" "$tmp/surround.ac3" "$tmp/stereo.ac3" "$tmp/surround.eac3" "$tmp/stereo.eac3" \
+    "$tmp/surround.dts" "$tmp/stereo.dts"

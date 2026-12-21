@@ -14,14 +14,14 @@ namespace android {
 
 // One complete access unit in, one interleaved stereo PCM buffer out.
 // A single access unit may contain multiple syncframes.
-class Ac3Decoder {
+class SurroundDecoder {
 public:
     static constexpr size_t kMaxInputBytes = 32768;
 
-    explicit Ac3Decoder(AVCodecID id);
-    ~Ac3Decoder();
-    Ac3Decoder(const Ac3Decoder&) = delete;
-    Ac3Decoder& operator=(const Ac3Decoder&) = delete;
+    explicit SurroundDecoder(AVCodecID id);
+    ~SurroundDecoder();
+    SurroundDecoder(const SurroundDecoder&) = delete;
+    SurroundDecoder& operator=(const SurroundDecoder&) = delete;
 
     bool ready() const { return mContext != nullptr; }
     void flush();
@@ -30,6 +30,8 @@ public:
     int sampleRate() const { return mSampleRate; }
 
 private:
+    bool decodeDts(const uint8_t* data, size_t size);
+    bool decodePacket(const uint8_t* data, size_t size);
     bool appendFrame();
 
     AVCodecContext* mContext = nullptr;

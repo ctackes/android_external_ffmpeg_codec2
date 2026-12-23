@@ -19,6 +19,7 @@ struct Codec {
     uint32_t maxBitrate;
     uint32_t maxChannels;
     std::vector<uint32_t> rates;
+    SurroundDecoder::DtsMode dtsMode = SurroundDecoder::DtsMode::Core;
 };
 
 const Codec kCodecs[] = {
@@ -32,6 +33,9 @@ const Codec kCodecs[] = {
      8000, 18000000, 8, {48000, 96000, 192000}},
     {"c2.ffmpeg.dts.decoder", MEDIA_MIMETYPE_AUDIO_DTS, AV_CODEC_ID_DTS,
      96000, 1524000, 6, {44100, 48000}},
+    {"c2.ffmpeg.dts.hd.decoder", MEDIA_MIMETYPE_AUDIO_DTS_HD, AV_CODEC_ID_DTS,
+     96000, 24500000, 8, {44100, 48000, 88200, 96000, 176400, 192000},
+     SurroundDecoder::DtsMode::Hd},
 };
 
 class SurroundInterface final : public SimpleInterface<void>::BaseParams {
@@ -52,7 +56,8 @@ public:
                 .withConstValue(new C2ComponentAttributesSetting(C2Component::ATTRIB_IS_TEMPORAL))
                 .build());
         addParameter(DefineParam(mInputSize, C2_PARAMKEY_INPUT_MAX_BUFFER_SIZE)
-                .withConstValue(new C2StreamMaxBufferSizeInfo::input(0u, SurroundDecoder::kMaxInputBytes))
+                .withConstValue(new C2StreamMaxBufferSizeInfo::input(
+                        0u, SurroundDecoder::inputLimit(codec.dtsMode)))
                 .build());
         addParameter(DefineParam(mBitrate, C2_PARAMKEY_BITRATE)
                 .withDefault(new C2StreamBitrateInfo::input(0u, 192000))
@@ -103,7 +108,7 @@ class SurroundComponent final : public SimpleC2Component {
 public:
     SurroundComponent(const Codec& codec, const std::shared_ptr<SurroundInterface>& intf)
         : SimpleC2Component(std::make_shared<SimpleInterface<SurroundInterface>>(codec.name, 0, intf)),
-          mInterface(intf), mDecoder(codec.id) {}
+          mInterface(intf), mDecoder(codec.id, codec.dtsMode) {}
 
 private:
     c2_status_t onInit() override { return mDecoder.ready() ? C2_OK : C2_NO_INIT; }

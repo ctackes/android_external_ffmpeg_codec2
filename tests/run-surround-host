@@ -23,12 +23,15 @@ for rate in 48000 96000 192000; do
         -ac "$channels" -c:a truehd -strict experimental -frames:a 64 -f truehd "$tmp/$rate.thd"
 done
 # Optionally exercise the four lossless/high-resolution clips from
-# FFmpeg's fate-suite/dts directory. Strip the DTS-HD file container first.
+# https://fate-suite.ffmpeg.org/dts/dcadec-suite/ (strip the container first).
 hd=()
 if [[ -n ${DTS_HD_SAMPLES:-} ]]; then
     for name in xbr_51_24_48_3840 xll_51_24_48_768 xll_71_24_48_768_0 xll_51_24_48_none; do
         ffmpeg -v error -i "$DTS_HD_SAMPLES/$name.dtshd" -c:a copy -f dts "$tmp/$name.dts"
-        ffmpeg -v error -flags +bitexact -f dts -i "$tmp/$name.dts" -ac 2 -f s16le "$tmp/$name.pcm"
+        # Match the wrapper's default swresample matrix. FFmpeg 9.1 otherwise
+        # honors embedded downmix coefficients when converting to stereo.
+        ffmpeg -v error -flags +bitexact -f dts -i "$tmp/$name.dts" \
+            -af asidedata=mode=delete -ac 2 -f s16le "$tmp/$name.pcm"
         hd+=("$tmp/$name.dts" "$tmp/$name.pcm")
     done
 else

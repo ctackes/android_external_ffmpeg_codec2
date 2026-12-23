@@ -32,8 +32,10 @@ public:
     void flush();
     bool decode(const uint8_t* data, size_t size);
     const std::vector<int16_t>& pcm() const { return mPcm; }
-    // A seek may leave only pre-sync TrueHD units and no output in this work.
-    uint32_t timestampOffsetUs() const { return mTimestampOffsetUs; }
+    // A seek can start at a negative timestamp during preroll.
+    int64_t outputTimestampUs(int64_t pts) const {
+        return pts <= INT64_MAX - mTimestampOffsetUs ? pts + mTimestampOffsetUs : pts;
+    }
     int sampleRate() const { return mSampleRate; }
 
 private:

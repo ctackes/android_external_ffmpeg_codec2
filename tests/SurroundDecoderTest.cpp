@@ -178,7 +178,7 @@ static void checkTrueHd(const Bytes& clip, int rate) {
     };
     for (size_t i = 0; i < 64; i += 16) {
         assert(decode(i, i + 16));
-        assert(grouped.timestampOffsetUs() == 0);
+        assert(grouped.outputTimestampUs(12345) == 12345);
         assert(grouped.pcm().size() == 16 * samples);
         assert(std::equal(grouped.pcm().begin(), grouped.pcm().end(), expected.begin() + i * samples));
     }
@@ -189,12 +189,16 @@ static void checkTrueHd(const Bytes& clip, int rate) {
     grouped.flush();
     assert(decode(1, restart - 3) && grouped.pcm().empty());
     assert(decode(restart - 3, restart + 13));
-    assert(grouped.timestampOffsetUs() == 2500);
+    assert(grouped.outputTimestampUs(10000) == 12500);
+    assert(grouped.outputTimestampUs(-2500) == 0);
+    assert(grouped.outputTimestampUs(-3000) == -500);
+    assert(grouped.outputTimestampUs(INT64_MAX - 2500) == INT64_MAX);
+    assert(grouped.outputTimestampUs(INT64_MAX - 1) == INT64_MAX - 1);
     assert(grouped.pcm().size() == 13 * samples);
     assert(std::equal(grouped.pcm().begin(), grouped.pcm().end(),
                       expected.begin() + restart * samples));
     assert(decode(restart + 13, restart + 14));
-    assert(grouped.timestampOffsetUs() == 0);
+    assert(grouped.outputTimestampUs(12345) == 12345);
 
     grouped.flush();
     assert(!grouped.decode(clip.data(), offsets[16] - 1));

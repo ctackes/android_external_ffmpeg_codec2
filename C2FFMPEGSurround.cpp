@@ -158,11 +158,7 @@ private:
         }
 
         if (mDecoder.pcm().empty()) return;
-        const int64_t pts = in.ordinal.timestamp.peekll();
-        const int64_t offset = mDecoder.timestampOffsetUs();
-        if (offset && pts >= 0 && pts <= INT64_MAX - offset) {
-            out.ordinal.timestamp = pts + offset;
-        }
+        out.ordinal.timestamp = mDecoder.outputTimestampUs(in.ordinal.timestamp.peekll());
 
         work->result = mInterface->updateOutput(mDecoder.sampleRate(), out);
         if (work->result != C2_OK) return;
